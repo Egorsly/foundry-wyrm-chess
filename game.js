@@ -1,17 +1,17 @@
 export const pieces = {
- K:['♚','Король','На соседнюю клетку, включая любой соседний ярус.'],
- D:['♛','Дракон','По прямой или диагонали своего яруса. На соседний ярус — прямо или со сдвигом на одну клетку.'],
- R:['♜','Башня','По прямой вдоль любой из трёх осей.'],
- B:['♝','Оракул','По диагонали своего яруса или вертикальной плоскости.'],
- N:['♞','Грифон','Прыжок на две клетки по одной оси и на одну по другой, включая высоту.'],
- P:['♟','Копейщик','Вперёд на одну. Бьёт впереди со сдвигом на клетку вбок или по высоте. У края становится драконом.']
+ K:['♚','Король','На Земле — шаг в любую сторону или строго вверх либо вниз. Вне Земли — только возврат по вертикали.'],
+ D:['♛','Дракон','По Небу — по диагонали или на шаг по прямой. С Неба бьёт на Землю под собой и в четырёх соседних по прямой клетках, оставаясь на месте.'],
+ R:['♜','Башня','На своём ярусе по горизонтали или вертикали до первой преграды.'],
+ B:['♝','Оракул','По диагонали своего яруса или на соседний ярус со сдвигом на одну клетку по прямой.'],
+ N:['♞','Грифон','На Небе прыжок 3×2. На Земле и между Небом и Землёй — один шаг по диагонали. В Подземье не ходит.'],
+ P:['♟','Копейщик','Шаг вперёд, взятие наискосок вперёд на своём ярусе. У края на Небе становится драконом, на остальных ярусах — оракулом.']
 };
 export const side = p => !p || p==='.' ? null : p===p.toUpperCase()?'w':'b';
 export const other = s => s==='w'?'b':'w';
 export const square = i => 'НЗП'[Math.floor(i/36)]+'·'+'abcdef'[i%6]+(6-Math.floor(i/6)%6);
 export function fresh(rev=0){
  const b=Array(108).fill('.');
- for(const [z,line] of ['.N..N.','RBKDBR','.B..B.'].entries()){
+ for(const [z,line] of ['.N.DN.','RBK.BR','.B..B.'].entries()){
    for(let x=0;x<6;x++){
      const a=z*36+x;
      b[a]=line[x].toLowerCase();
@@ -40,18 +40,32 @@ function targets(board,i){
  for(const [a,b,c] of dirs){
    const axes=Math.abs(a)+Math.abs(b)+Math.abs(c);
    switch(kind){
-     case 'K': ray(a,b,c); break;
-     case 'R': if(axes===1)ray(a,b,c,5); break;
-     case 'B': if(axes===2)ray(a,b,c,5); break;
-     case 'D': ray(a,b,c,c?1:5); break;
+     case 'K':
+       if(z===1 && c===0)ray(a,b,0);
+       if(axes===1 && c && z+c===1)ray(0,0,c);
+       if(z===1 && axes===1 && c)ray(0,0,c);
+       break;
+     case 'R':
+       if(!c && axes===1)ray(a,b,0,5);
+       break;
+     case 'B':
+       if(axes===2)ray(a,b,c,c?1:5);
+       break;
+     case 'D':
+       if(z!==0)break;
+       if(!c)ray(a,b,0,axes===2?5:1);
+       if(c===1 && axes<=2)ray(a,b,c,1,'take');
+       break;
      case 'N':
-       if(axes!==2)break;
-       if(a)ray(2*a,b,c);
-       if(b)ray(a,2*b,c);
-       if(c)ray(a,b,2*c);
+       if(z===2 || !a || !b)break;
+       if(!z && !c){
+         ray(3*a,2*b,0);
+         ray(2*a,3*b,0);
+       }else if(z+c===1 || z+c===0)ray(a,b,c);
        break;
      case 'P':
-       if(b===(color==='w'?-1:1)&&axes<=2)ray(a,b,c,1,axes===1?'walk':'take');
+       if(!c && b===(color==='w'?-1:1))ray(a,b,0,1,a?'take':'walk');
+       break;
    }
  }
  return out;
@@ -61,9 +75,17 @@ export function check(board,color){
  for(let i=0;i<108;i++)if(side(board[i])===other(color)&&targets(board,i).includes(king))return true;
  return false;
 }
+export function distant(board,i,j){
+ return board[i].toUpperCase()==='D' && i<36 && j>=36;
+}
 function move(board,i,j){
  const a=[...board], row=Math.floor(j/6)%6;
- a[j]=a[i]==='P'&&row===0?'D':a[i]==='p'&&row===5?'d':a[i];
+ if(distant(board,i,j)){
+   a[j]='.';
+   return a.join('');
+ }
+ const promotion=j<36?'D':'B';
+ a[j]=a[i]==='P'&&row===0?promotion:a[i]==='p'&&row===5?promotion.toLowerCase():a[i];
  a[i]='.';
  return a.join('');
 }

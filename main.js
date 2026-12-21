@@ -1,14 +1,14 @@
-import {fresh,apply,pieces,legal,side,check,square} from './game.js';
+import {fresh,apply,pieces,legal,side,check,square,distant} from './game.js?v=1.1.0';
 
 const ID='wyrm-chess';
-const read=()=>game.settings.get(ID,'match');
+const read=()=>game.settings.get(ID,'match11');
 let queue=Promise.resolve(), host, root, selected=null, flipped=false, rules=false, timer;
 function failed(error){
  console.error('[wyrm-chess]',error);
  ui.notifications.error('Не удалось сохранить действие в шахматах. Подробности в консоли.');
 }
 Hooks.once('init',()=>{
- game.settings.register(ID,'match',{scope:'world',config:false,type:Object,default:fresh(),onChange:()=>{
+ game.settings.register(ID,'match11',{scope:'world',config:false,type:Object,default:fresh(),onChange:()=>{
    clearTimeout(timer);
    selected=null;
    if(root)render();
@@ -26,7 +26,7 @@ Hooks.on('updateUser',(user,delta,options,author)=>{
  queue=queue.then(async()=>{
    if(!game.user.isActiveGM)return;
    const next=apply(read(),JSON.parse(raw),author,user.isGM);
-   if(next)await game.settings.set(ID,'match',next);
+   if(next)await game.settings.set(ID,'match11',next);
  }).catch(failed);
 });
 async function send(action,i,j){
@@ -115,7 +115,10 @@ function choose(i){
 }
 function highlight(i){
  const s=read(), p=s.board[i], info=root.querySelector('output');
- for(const cell of root.querySelectorAll('.target,.picked'))cell.classList.remove('target','picked','capture');
+ for(const cell of root.querySelectorAll('.target,.picked')){
+   cell.classList.remove('target','picked','capture');
+   cell.removeAttribute('title');
+ }
  if(!side(p)||s.end){
    info.textContent=s.end||'Наведите на фигуру, чтобы увидеть ходы. Выберите её кликом или перетащите.';
    return;
@@ -126,6 +129,7 @@ function highlight(i){
    const el=root.querySelector('[data-i="'+j+'"]');
    el.classList.add('target');
    if(side(s.board[j]))el.classList.add('capture');
+   if(distant(s.board,i,j))el.title='Дальний удар. Дракон остаётся на Небе.';
  }
  const [,name,desc]=pieces[p.toUpperCase()];
  info.textContent=name+'  '+square(i)+'  ·  '+list.length+'  ·  '+desc+(canMove(i)?'':'  (Просмотр)');
@@ -151,7 +155,7 @@ function render(){
    }
    return '<section class="zone z'+z+'"><h2>'+name+'</h2><div class="grid">'+cells+'</div></section>';
  }).join('');
- const log=s.history.map(({board,i,j},n)=>'<li>'+(n+1)+'. '+icon(board[i])+' '+square(i)+(side(board[j])?' × ':' → ')+square(j)+'</li>').reverse().join('');
+ const log=s.history.map(({board,i,j},n)=>'<li>'+(n+1)+'. '+icon(board[i])+' '+square(i)+(distant(board,i,j)?' ⇣ ':side(board[j])?' × ':' → ')+square(j)+'</li>').reverse().join('');
  const captured=c=>s.history.map(h=>h.board[h.j]).filter(p=>side(p)===c).map(icon).join('')||'—';
  const actions=me&&!s.end?button('leave','Встать')+(s.w&&s.b?button('draw',!s.offer?'Предложить ничью':s.offer===me?'Отозвать ничью':'Принять ничью')+button('resign','Сдаться'):''):'';
  const gm=game.user.isGM?(last?button('undo','Вернуть ход'):'')+button('clear','Освободить места')+button('reset','Новая партия'):'';
