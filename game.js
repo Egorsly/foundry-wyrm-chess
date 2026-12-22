@@ -19,23 +19,24 @@ export function fresh(rev=0){
      if(z===1 || x===1 || x===4){ b[a+6]='p'; b[a+24]='P'; }
    }
  }
- return {board:b.join(''),turn:'w',rev,w:null,b:null,history:[],end:'',offer:null};
+ return {bot:null,board:b.join(''),turn:'w',rev,w:null,b:null,history:[],end:'',offer:null};
 }
 const dirs=[];
 for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++){
  if(x||y||z) dirs.push([x,y,z]);
 }
-function targets(board,i){
- const color=side(board[i]), kind=board[i].toUpperCase(), out=[];
+// Compile the same movement rules once for the board and the search worker.
+function paths(piece,i){
+ const color=side(piece), kind=piece.toUpperCase(), out=[];
  const x=i%6,y=Math.floor(i/6)%6,z=Math.floor(i/36);
  function ray(dx,dy,dz,max=1,mode='any'){
+   const cells=[];
    for(let n=1;n<=max;n++){
      const a=x+dx*n,b=y+dy*n,c=z+dz*n;
      if(a<0||b<0||c<0||a>=6||b>=6||c>=3) break;
-     const j=a+b*6+c*36, occupant=side(board[j]);
-     if(occupant!==color && (mode==='any'||(mode==='take'?occupant:!occupant))) out.push(j);
-     if(occupant) break;
+     cells.push(a+b*6+c*36);
    }
+   if(cells.length)out.push({cells,mode});
  }
  for(const [a,b,c] of dirs){
    const axes=Math.abs(a)+Math.abs(b)+Math.abs(c);
@@ -70,24 +71,51 @@ function targets(board,i){
  }
  return out;
 }
-export function check(board,color){
- const king=board.indexOf(color==='w'?'K':'k');
- for(let i=0;i<108;i++)if(side(board[i])===other(color)&&targets(board,i).includes(king))return true;
+const rays={}, incoming={w:[],b:[]};
+for(const c of ['w','b'])incoming[c]=Array.from({length:108},()=>[]);
+for(const p of 'KRBNDPkrbndp'){
+ rays[p]=Array.from({length:108},(_,i)=>{
+   const list=paths(p,i);
+   for(const {cells,mode} of list)if(mode!=='walk'){
+     cells.forEach((j,n)=>incoming[side(p)][j].push({i,p,between:cells.slice(0,n)}));
+   }
+   return list;
+ });
+}
+export function targets(board,i){
+ const out=[], piece=board[i], color=side(piece);
+ for(const {cells,mode} of rays[piece][i])for(const j of cells){
+   if(board[j]==='.'){
+     if(mode!=='take')out.push(j);
+   }else{
+     if(mode!=='walk'&&side(board[j])!==color)out.push(j);
+     break;
+   }
+ }
+ return out;
+}
+export function attacked(board,j,by){
+ if(j<0)return false;
+ outer:for(const {i,p,between} of incoming[by][j]){
+   if(board[i]!==p)continue;
+   for(const k of between)if(board[k]!=='.')continue outer;
+   return true;
+ }
  return false;
+}
+export function check(board,color){
+ return attacked(board,board.indexOf(color==='w'?'K':'k'),other(color));
 }
 export function distant(board,i,j){
  return board[i].toUpperCase()==='D' && i<36 && j>=36;
 }
-function move(board,i,j){
- const a=[...board], row=Math.floor(j/6)%6;
- if(distant(board,i,j)){
-   a[j]='.';
-   return a.join('');
- }
+export function move(board,i,j){
+ const row=Math.floor(j/6)%6, p=board[i];
+ if(distant(board,i,j))return board.slice(0,j)+'.'+board.slice(j+1);
  const promotion=j<36?'D':'B';
- a[j]=a[i]==='P'&&row===0?promotion:a[i]==='p'&&row===5?promotion.toLowerCase():a[i];
- a[i]='.';
- return a.join('');
+ const to=p==='P'&&row===0?promotion:p==='p'&&row===5?promotion.toLowerCase():p;
+ const empty=board.slice(0,i)+'.'+board.slice(i+1);
+ return empty.slice(0,j)+to+empty.slice(j+1);
 }
 export function legal(board,i){
  const color=side(board[i]);
@@ -105,23 +133,33 @@ export function outcome(s){
  return '';
 }
 // Only the authority supplies the identity and GM role.
+export const BOT='@npc';
+export function botTurn(s){
+ return !!(s.bot && !s.end && s.w && s.b && s[s.turn]===BOT);
+}
 export function apply(old,request,id,gm=false){
  if(!id||!request||request.rev!==old.rev)return;
  const {action,i,j}=request, s={...old,rev:old.rev+1};
  const seat=s.w===id?'w':s.b===id?'b':null;
  if(gm&&action==='reset')return fresh(s.rev);
- if(gm&&action==='undo'&&s.history.length){
-   const h=s.history.at(-1);
-   return {...s,board:h.board,turn:h.turn,history:s.history.slice(0,-1),end:'',offer:null};
+ if(gm&&action==='seatNPC'&&!s.end&&!s.bot&&(i==='w'||i==='b')&&!s[i]&&j?.uuid&&j?.name){
+   return {...s,[i]:BOT,bot:{color:i,uuid:j.uuid,name:j.name},offer:null};
  }
- if(gm&&action==='clear')return {...s,w:null,b:null,offer:null};
+ if(gm&&action==='removeNPC'&&s.bot)return {...s,[s.bot.color]:null,bot:null,offer:null};
+ if(gm&&action==='undo'&&s.history.length){
+   // Rewind the NPC reply together with the preceding human move.
+   const count=s.bot && s.history.length>1 && s.history.at(-1).turn===s.bot.color?2:1;
+   const h=s.history.at(-count);
+   return {...s,board:h.board,turn:h.turn,history:s.history.slice(0,-count),end:'',offer:null};
+ }
+ if(gm&&action==='clear')return {...s,w:null,b:null,bot:null,offer:null};
  if(s.end)return;
  if((action==='w'||action==='b')&&!seat&&!s[action])return {...s,[action]:id};
  if(!seat)return;
  if(action==='leave')return {...s,[seat]:null,offer:null};
  if(!s.w||!s.b)return;
  if(action==='resign')return {...s,end:(seat==='w'?'Белые':'Чёрные')+' сдались',offer:null};
- if(action==='draw'){
+ if(action==='draw'&&!s.bot){
    if(s.offer===seat)return {...s,offer:null};
    if(s.offer)return {...s,end:'Ничья по соглашению',offer:null};
    return {...s,offer:seat};

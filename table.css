@@ -34,3 +34,6 @@ ol{flex-wrap:nowrap;overflow-x:auto;list-style:none;padding:0;margin:10px 0 0}
 li{white-space:nowrap;padding:4px 10px;background:#0003;border-radius:4px}
 p{margin:4px}
 @media(max-width:720px){.boards{grid-template-columns:repeat(3,minmax(210px,1fr));overflow:auto;gap:8px}main{font-size:13px}output{min-height:5em}}
+
+.npc:not(:empty){display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;color:#edcf99}
+.npc select{color:#f3e8d5;background:#202632;border:1px solid #aa9061;border-radius:6px;padding:7px;max-width:min(65vw,480px);font:inherit}

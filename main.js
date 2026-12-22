@@ -1,4 +1,5 @@
-import {fresh,apply,pieces,legal,side,check,square,distant} from './game.js?v=1.1.0';
+import {fresh,apply,pieces,legal,side,check,square,distant,BOT,botTurn} from './game.js?v=1.2.0';
+import {level} from './bot.js?v=1.2.0';
 
 const ID='wyrm-chess';
 const read=()=>game.settings.get(ID,'match11');
@@ -12,6 +13,7 @@ Hooks.once('init',()=>{
    clearTimeout(timer);
    selected=null;
    if(root)render();
+   schedule();
  }});
  game.keybindings.register(ID,'open',{name:'Драконьи шахматы',editable:[{key:'KeyD',modifiers:['Alt','Shift']}],onDown:()=>{openTable();return true;}});
  game.modules.get(ID).api={open:openTable};
@@ -25,10 +27,108 @@ Hooks.on('updateUser',(user,delta,options,author)=>{
  if(!game.user.isActiveGM||author!==user.id||typeof raw!=='string'||raw.length>256)return;
  queue=queue.then(async()=>{
    if(!game.user.isActiveGM)return;
-   const next=apply(read(),JSON.parse(raw),author,user.isGM);
+   const req=JSON.parse(raw);
+   if(req?.action==='seatNPC'){
+     if(!user.isGM||typeof req.j!=='string')return;
+     const actor=await resolveNPC(req.j);
+     if(!actor)return;
+     req.j={uuid:actor.uuid,name:actor.name};
+   }
+   if(!game.user.isActiveGM)return;
+   const next=apply(read(),req,author,user.isGM);
    if(next)await game.settings.set(ID,'match11',next);
  }).catch(failed);
 });
+// Only the active GM resolves actors and runs the worker. Never trust a client score.
+function intelligence(actor){
+ const value=Number(actor?.system?.abilities?.int?.value);
+ return actor?.type==='npc'&&Number.isFinite(value)&&value>0?Math.trunc(value):null;
+}
+async function resolveNPC(uuid){
+ if(!/^(Actor\.[a-zA-Z0-9_-]+|Scene\.[a-zA-Z0-9_-]+\.Token\.[a-zA-Z0-9_-]+\.Actor\.[a-zA-Z0-9_-]+)$/.test(uuid))return null;
+ const actor=await fromUuid(uuid);
+ return intelligence(actor)?actor:null;
+}
+let job=null, pending;
+function stop(){
+ if(job){job.worker?.terminate();clearTimeout(job.timeout);job=null;}
+}
+function schedule(){
+ clearTimeout(pending);
+ pending=setTimeout(()=>runNPC().catch(botFailed),100);
+}
+function botFailed(error){
+ stop();
+ console.error('[wyrm-chess] NPC',error);
+ ui.notifications.error('НПС не смог сделать ход. Проверьте актёра и нажмите «Повторить ход НПС».');
+}
+async function runNPC(){
+ const s=read();
+ if(!game.user.isActiveGM||!botTurn(s)){stop();return;}
+ if(job?.rev===s.rev)return;
+ stop();
+ const ticket=job={rev:s.rev};
+ const active=()=>ticket===job&&game.user.isActiveGM&&read().rev===s.rev;
+ const actor=await resolveNPC(s.bot.uuid);
+ if(!active())return;
+ const int=intelligence(actor);
+ if(!int)throw Error('Нет НПС или значения Интеллекта');
+ const worker=ticket.worker=new Worker(new URL('./bot.js?v=1.2.0',import.meta.url),{type:'module'});
+ ticket.timeout=setTimeout(()=>{if(active())botFailed(Error('Timeout'));},level(int).ms+10000);
+ worker.onerror=e=>{if(active())botFailed(e);};
+ worker.onmessage=({data})=>{
+   if(!active())return;
+   worker.terminate();
+   clearTimeout(ticket.timeout);
+   if(!data)return botFailed(Error('No move'));
+   const {i,j,depth,nodes,ms}=data;
+   console.debug('[wyrm-chess] NPC',{depth,nodes,ms});
+   ticket.timeout=setTimeout(()=>{
+     queue=queue.then(async()=>{
+       if(!active())return;
+       const next=apply(read(),{action:'move',i,j,rev:s.rev},BOT);
+       if(!next)throw Error('Illegal NPC move');
+       await game.settings.set(ID,'match11',next);
+       if(job===ticket)stop();
+     }).catch(botFailed);
+   },Math.max(0,500-ms));
+ };
+ worker.postMessage({state:{board:s.board,turn:s.turn,history:s.history},int});
+}
+Hooks.once('ready',schedule);
+Hooks.on('userConnected',schedule);
+
+function renderNPC(s){
+ const area=root.querySelector('.npc');
+ if(!area)return;
+ if(s.bot){
+   area.innerHTML=button('removeNPC','Убрать НПС')+(botTurn(s)&&game.user.isActiveGM?button('retry','Повторить ход НПС'):'');
+   const label=document.createElement('span');
+   area.prepend(label);
+   label.textContent=s.bot.name;
+   resolveNPC(s.bot.uuid).then(a=>{
+     const int=intelligence(a);
+     label.textContent=int?describe(a):'НПС недоступен. Выберите другого.';
+   }).catch(()=>{label.textContent='НПС недоступен';});
+   return;
+ }
+ if(s.w&&s.b||s.end)return;
+ const chosen=(globalThis.canvas?.tokens?.controlled??[]).map(t=>t.actor).filter(intelligence);
+ const actors=Array.from(game.actors??[]).filter(intelligence).sort((a,b)=>a.name.localeCompare(b.name,'ru'));
+ const options=new Map([...chosen,...actors].map(a=>[a.uuid,a]));
+ if(!options.size){area.textContent='Для игры с ботом создайте НПС с Интеллектом или выделите его токен и откройте доску заново.';return;}
+ area.innerHTML='<label>Посадить НПС <select aria-label="Соперник"></select></label>'+
+   (!s.w?button('npcW','За белых'):'')+(!s.b?button('npcB','За чёрных'):'');
+ const select=area.querySelector('select');
+ for(const [uuid,a] of options)select.add(new Option((chosen.includes(a)?'★ ':'')+describe(a),uuid));
+ if(options.has(preferredNPC))select.value=preferredNPC;
+ select.onchange=()=>{preferredNPC=select.value;};
+}
+let preferredNPC=null;
+function describe(actor){
+ const int=intelligence(actor), tier=level(int);
+ return actor.name+' · ИНТ '+int+' · '+tier.title+' · до '+(tier.ms/1000)+' с';
+}
 async function send(action,i,j){
  if(!game.users.activeGM)return ui.notifications.warn('Для игры нужен подключённый ГМ.');
  const rev=read().rev;
@@ -45,6 +145,7 @@ function closeTable(){
 }
 function openTable(){
  if(host)return;
+ preferredNPC=null;
  flipped=read().b===game.user.id;
  host=document.createElement('div');
  root=host.attachShadow({mode:'open'});
@@ -95,6 +196,11 @@ function click(e){
  if(!btn)return;
  if(btn.dataset.i!==undefined)return choose(+btn.dataset.i);
  const a=btn.dataset.act;
+ if(a==='npcW'||a==='npcB'){
+   const uuid=root.querySelector('.npc select').value;
+   return send('seatNPC',a==='npcW'?'w':'b',uuid);
+ }
+ if(a==='retry'){stop();return schedule();}
  if(a==='close')return closeTable();
  if(a==='flip'){flipped=!flipped;return render();}
  if(a==='rules'){rules=!rules;return render();}
@@ -138,7 +244,7 @@ const button=(act,label)=>'<button data-act="'+act+'">'+label+'</button>';
 const icon=p=>pieces[p.toUpperCase()]?.[0]||'';
 function render(){
  const s=read(), me=seat(s), last=s.history.at(-1), danger=check(s.board,s.turn);
- const status=s.end||(!s.w||!s.b?'Ожидание соперника':(danger?'Шах!  ':'')+(me===s.turn?'Ваш ход':s.turn==='w'?'Ход белых':'Ход чёрных'));
+ const status=s.end||(botTurn(s)?'НПС обдумывает ход…':!s.w||!s.b?'Ожидание соперника':(danger?'Шах!  ':'')+(me===s.turn?'Ваш ход':s.turn==='w'?'Ход белых':'Ход чёрных'));
  const seats=['w','b'].map(c=>{
    const label=c==='w'?'Белые':'Чёрные';
    return !s[c]&&!me&&!s.end?button(c,'Играть за '+(c==='w'?'белых':'чёрных')):
@@ -157,16 +263,17 @@ function render(){
  }).join('');
  const log=s.history.map(({board,i,j},n)=>'<li>'+(n+1)+'. '+icon(board[i])+' '+square(i)+(distant(board,i,j)?' ⇣ ':side(board[j])?' × ':' → ')+square(j)+'</li>').reverse().join('');
  const captured=c=>s.history.map(h=>h.board[h.j]).filter(p=>side(p)===c).map(icon).join('')||'—';
- const actions=me&&!s.end?button('leave','Встать')+(s.w&&s.b?button('draw',!s.offer?'Предложить ничью':s.offer===me?'Отозвать ничью':'Принять ничью')+button('resign','Сдаться'):''):'';
- const gm=game.user.isGM?(last?button('undo','Вернуть ход'):'')+button('clear','Освободить места')+button('reset','Новая партия'):'';
+ const actions=me&&!s.end?button('leave','Встать')+(s.w&&s.b?(s.bot?'':button('draw',!s.offer?'Предложить ничью':s.offer===me?'Отозвать ничью':'Принять ничью'))+button('resign','Сдаться'):''):'';
+ const gm=game.user.isGM?(last?button('undo',s.bot?'Назад до хода игрока':'Вернуть ход'):'')+button('clear','Освободить места')+button('reset','Новая партия'):'';
  root.querySelector('main').innerHTML='<header><strong>Три короны</strong><em>'+status+'</em>'+button('flip','Развернуть')+button('rules',rules?'Скрыть правила':'Правила')+button('close','Закрыть ×')+'</header>'+
- '<nav>'+seats+actions+'</nav>'+
+ '<nav>'+seats+actions+'</nav>'+(game.user.isGM?'<div class="npc"></div>':'')+
  (rules?'<article>Мат королю приносит победу. Белые идут к шестой горизонтали, чёрные к первой. Высота — третья ось. Только грифон перепрыгивает фигуры. Рокировки и взятия на проходе нет. Ничья при пате, двух королях, трёх повторениях позиции, 50 ходах каждой стороны без взятия и хода копейщика или по соглашению.'+Object.values(pieces).map(([g,n,d])=>'<p>'+g+' <b>'+n+'</b> · '+d+'</p>').join('')+'</article>':'')+
  '<div class="boards">'+boards+'</div><output></output><footer><span>🟢 Ход　🔴 Взятие　🟡 Последний ход</span>'+gm+'</footer>'+
  '<aside>Потери белых　'+captured('w')+'　　 Потери чёрных　'+captured('b')+'</aside><ol>'+log+'</ol>';
  for(const c of ['w','b']){
    const el=root.getElementById(c);
-   if(el)el.textContent=s[c]?(game.users.get(s[c])?.name||'Игрок вышел')+(me===c?' (вы)':''):'Свободно';
+   if(el)el.textContent=s[c]===BOT?'НПС · '+s.bot.name:s[c]?(game.users.get(s[c])?.name||'Игрок вышел')+(me===c?' (вы)':''):'Свободно';
  }
+ renderNPC(s);
  highlight(selected);
 }
